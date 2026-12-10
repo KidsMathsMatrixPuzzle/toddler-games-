@@ -53,33 +53,35 @@ body{margin:0;background:#d9eff1;color:#173e35;font:18px/1.5 system-ui,sans-seri
     retry.hidden=true;retry.disabled=true;
     try{
       if(!('serviceWorker'in navigator)||!window.isSecureContext)throw Error('Open this HTTPS page in Chrome or Safari to update SaNaToddler.');
-      // One budget covers the whole check, including CacheStorage reads.
-      let checkDeadline=performance.now()+15000;
-      const checked=promise=>timed(promise,Math.max(1,checkDeadline-performance.now()));
-      async function download(worker){
-        if(!worker)return;
-        progress.textContent='Downloading v4.42 games. Please keep this page open…';
-        await activated(worker);
-        checkDeadline=performance.now()+15000;
-      }
-      progress.textContent='Connecting to SaNaToddler…';
-      // Always select Live's exact scope, using this project scope.
-      const registration=await checked(navigator.serviceWorker.register(new URL('sw.js',appBase).href,{scope:appBase.href,updateViaCache:'none'}));
-      if(registration.scope!==appBase.href)throw Error('The Live update could not be selected. Please try again.');
-      // An existing installation must be shown as Downloading before probing the old cache.
-      await download(registration.installing||registration.waiting);
-      progress.textContent='Checking the saved version…';
-      if(!await checked(prepared(registration))){
-        if(!navigator.onLine)throw Error('Connect to the internet, then try again.');
-        progress.textContent='Requesting the puppy update…';
-        if(!registration.installing&&!registration.waiting)await checked(new Promise((resolve,reject)=>{
-          const found=()=>{registration.removeEventListener('updatefound',found);resolve();};
-          registration.addEventListener('updatefound',found,{once:true});
-          registration.update().then(()=>{registration.removeEventListener('updatefound',found);resolve();},error=>{registration.removeEventListener('updatefound',found);reject(error);});
+      progress.textContent = 'Checking the saved SaNaToddler version…';
+      const saved = await timed(navigator.serviceWorker.getRegistration(appBase.href));
+      let registration = saved?.scope === appBase.href ? saved : null;
+
+      if (!registration || !await timed(prepared(registration))) {
+        const old = registration?.active && await status(registration.active);
+        const number = old?.version?.match(/-v(\d+)(?:-|$)/)?.[1];
+        const oldVersion = number
+          ? 'v' + Math.floor(Number(number) / 100) + '.' + number.slice(-2)
+          : '';
+        progress.textContent = oldVersion
+          ? 'Updating ' + oldVersion + ' to v4.42. Keep this page open…'
+          : 'Downloading v4.42 games. Keep this page open…';
+
+        // Request a fresh script URL while keeping the existing app scope and data.
+        const workerUrl = new URL('sw.js', appBase);
+        workerUrl.searchParams.set('sana_repair', target);
+        registration = await timed(navigator.serviceWorker.register(workerUrl, {
+          scope: appBase.href,
+          updateViaCache: 'none'
         }));
-        await download(registration.installing||registration.waiting);
-        progress.textContent='Checking the downloaded puppy version…';
-        if(!await checked(prepared(registration)))throw Error('The puppy update is not ready yet. Keep this page open and try again.');
+        if (registration.scope !== appBase.href) throw Error('Could not select the SaNaToddler app on this device.');
+        const worker = registration.installing || registration.waiting;
+        if (worker) await activated(worker);
+
+        progress.textContent = 'Verifying the new offline games…';
+        if (!await timed(prepared(registration))) {
+          throw Error('v4.42 is still preparing. Keep this page open and tap Try again.');
+        }
       }
       // The updater is deliberately fresh in the Live project scope; the next navigation selects its active worker.
       progress.textContent='v4.42 is ready. Opening SaNaToddler…';location.replace(new URL('index.html',appBase).href);

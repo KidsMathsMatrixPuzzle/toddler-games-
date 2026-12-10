@@ -81,9 +81,17 @@ async function fillOfflineCache(cache, previous) {
   }));
   if (failure) throw failure;
 }
+async function offlineCacheReady(cache) {
+  return (await Promise.all(ASSETS.map(path => cache.match(path)))).every(Boolean);
+}
+
 self.addEventListener('install',event=>{
   event.waitUntil((async()=>{
     const cache=await caches.open(CACHE);
+    if (await offlineCacheReady(cache)) {
+      await self.skipWaiting();
+      return;
+    }
     try{
       const names=(await caches.keys()).filter(name=>name.startsWith(PREFIX)&&name!==CACHE).reverse();
       const previous=await Promise.all(names.map(name=>caches.open(name)));
@@ -107,7 +115,7 @@ self.addEventListener('message',event=>{
   event.waitUntil((async()=>{
     try{
       const cache=await caches.open(CACHE);
-      const ready=(await Promise.all(ASSETS.map(path=>cache.match(path)))).every(Boolean);
+      const ready=await offlineCacheReady(cache);
       event.ports[0].postMessage({ready,version:CACHE});
     }catch{event.ports[0].postMessage({ready:false});}
   })());
