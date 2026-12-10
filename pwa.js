@@ -7,7 +7,10 @@
   const app=document.getElementById('app');
   const release=document.querySelector('meta[name="sana-release"]')?.content;
   // Report the page currently running, even while a newer worker downloads.
+  const versionNumber=value=>Number(value?.match(/-v(\d+)(?:-|$)/)?.[1]||0);
   const releaseNumber=release?.match(/-v(\d+)(?:-|$)/)?.[1];
+  const reloadGuardKey='sana-update-reload-target';
+  try{if(sessionStorage.getItem(reloadGuardKey)===release)sessionStorage.removeItem(reloadGuardKey);}catch{/* Optional loop guard. */}
   if(releaseNumber){
     const number=Number(releaseNumber),version=`v${Math.floor(number/100)}.${String(number%100).padStart(2,'0')}`;
     document.querySelectorAll('[data-release-version]').forEach(label=>{
@@ -24,7 +27,7 @@
     button.setAttribute('aria-label',installed?'Installed':'Install app');
   }
   const guide=()=>window.sanaInstallDialog?.(installed?'SaNaToddler is installed':'Install SaNaToddler',installed
-    ?'<p>Open <strong>SaNaToddler</strong> from your home screen or app list.</p><p>You can also keep playing here.</p><p>For the new icon, choose <strong>Review app update</strong> in Chrome if offered.</p>'
+    ?'<p>Open <strong>SaNaToddler</strong> from your home screen or app list.</p><p>You can also keep playing here.</p>'
     :'<p><strong>iPhone or iPad:</strong> open this page in Safari, tap Share, then <strong>Add to Home Screen</strong> and Add.</p><p><strong>Android:</strong> open in Chrome, then choose <strong>Install app</strong> or <strong>Add to Home Screen</strong> from the browser menu.</p><p><strong>Laptop:</strong> open in Chrome or Edge and use the install icon beside the address bar.</p>');
   window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();nativePrompt=event;renderInstall();});
   window.addEventListener('appinstalled',()=>{installed=true;nativePrompt=null;renderInstall();});
@@ -48,7 +51,7 @@
     return withTimeout((async()=>{
       const scope=new URL('./',location.href).href;
       const existing=await navigator.serviceWorker.getRegistration(scope);
-      const registration=existing?.scope===scope?existing:await navigator.serviceWorker.register('sw.js',{scope:'./',updateViaCache:'none'});
+      const registration=existing?.scope===scope ? existing : await navigator.serviceWorker.register('sw.js',{scope:'./',updateViaCache:'none'});
       monitorRegistration(registration);
       if(registration.installing||registration.waiting)return registration;
       await new Promise((resolve,reject)=>{
@@ -80,12 +83,24 @@
   }
   const canShowUpdate=()=>!app||!app.classList.contains('immersive');
   let pendingUpdate=null;
-  function applyUpdate(version){try{sessionStorage.setItem('sana-update-complete',version);}catch{/* Applying also works without optional session storage. */}location.reload();}
+  function applyUpdate(version){
+    const pageVersion=versionNumber(release),workerVersion=versionNumber(version);
+    if(!version||(pageVersion&&workerVersion&&workerVersion<pageVersion)){setOfflineStatus('Offline update is still preparing');return false;}
+    try{
+      if(version!==release&&sessionStorage.getItem(reloadGuardKey)===version){setOfflineStatus('Update is still preparing. Keep using this page and try again soon.');return false;}
+      if(version!==release)sessionStorage.setItem(reloadGuardKey,version);
+      sessionStorage.setItem('sana-update-complete',version);
+    }catch{/* Version ordering still prevents stale-worker reload loops. */}
+    location.reload();return true;
+  }
   if(app)new MutationObserver(()=>{if(pendingUpdate&&app.dataset.view==='home'&&canShowUpdate()){const version=pendingUpdate;pendingUpdate=null;applyUpdate(version);}}).observe(app,{attributes:true,attributeFilter:['data-view','class']});
   const watchedWorkers=new WeakSet();
   let automaticCheckRunning=false;
   function applyDetectedVersion(version){
     if(!version||version===release)return;
+    const pageVersion=versionNumber(release),workerVersion=versionNumber(version);
+    // Never replace a newer online page with an older cached worker. Keep the page usable while the new worker installs.
+    if(!pageVersion||!workerVersion||workerVersion<=pageVersion){setOfflineStatus('Offline update is still preparing');return;}
     if(!app||(app.dataset.view==='home'&&canShowUpdate())){applyUpdate(version);return;}
     // Let a child finish the current game, then refresh as soon as the app returns home.
     pendingUpdate=version;
@@ -165,6 +180,8 @@
       const ready=await workerStatus(worker);
       if(!ready?.ready||!ready.version||!release)throw new Error('Update files are not ready');
       if(ready.version!==release){
+        const pageVersion=versionNumber(release),workerVersion=versionNumber(ready.version);
+        if(!pageVersion||!workerVersion||workerVersion<=pageVersion){updateDialog('Update still preparing','<p>This page is newer than its saved offline copy. Keep using this page and try Update again later.</p>');return;}
         if(!canShowUpdate())return;
         if(app&&app.dataset.view!=='home'){
           if(requestedInGame){pendingUpdate=ready.version;updateDialog('Update ready','<p>The latest SaNa app has downloaded. Keep playing, then choose <strong>Games</strong> to apply it.</p>');}
@@ -193,9 +210,11 @@
       const registered=await withTimeout(navigator.serviceWorker.register('sw.js',{scope:'./',updateViaCache:'none'}));
       monitorRegistration(registered);
       if(!registered.installing&&!registered.waiting)try{await withTimeout(registered.update());}catch{/* The previous cached release remains playable while offline. */}
-      const registration=registered.active?registered:await withTimeout(navigator.serviceWorker.ready,INSTALL_TIMEOUT_MS,'The download is still running.');
-      monitorRegistration(registration);
-      const ready=registration.active&&await workerStatus(registration.active);
+      if(!registered.active){
+        const worker=registered.installing||registered.waiting;
+        if(worker)await activated(worker);
+      }
+      const ready=registered.active&&await workerStatus(registered.active);
       setOfflineStatus(ready?.ready?'Ready for offline play':'Open online once to prepare offline play.');
       if(ready?.ready&&ready.version)applyDetectedVersion(ready.version);
     }catch{setOfflineStatus('Open online once to prepare offline play.');}
