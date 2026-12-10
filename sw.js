@@ -24,6 +24,15 @@ async function storeAssets(assets, cache, previous) {
   async function save(response) {
     for (const key of requests) await cache.put(key, response.clone());
   }
+  // Every entry written by a previous attempt was checked against this release.
+  const staged = await Promise.all(requests.map(key => cache.match(key)));
+  const saved = staged.find(Boolean);
+  if (await verified(asset, saved)) {
+    for (let index = 0; index < requests.length; index++) {
+      if (!staged[index]) await cache.put(requests[index], saved.clone());
+    }
+    return;
+  }
   for (const old of previous) {
     try {
       const response = await old.match(request, { ignoreSearch: true });
@@ -67,7 +76,7 @@ async function fillOfflineCache(cache, previous) {
   const jobs = groups.values();
   let failure;
   // Keep downloads moving when an unrelated request is slow. Let in-flight writes settle
-  // before removing an incomplete cache.
+  // before returning an install error. A later attempt can reuse their results.
   await Promise.all(Array.from({ length: 8 }, async () => {
     while (!failure) {
       const job = jobs.next();
@@ -92,14 +101,11 @@ self.addEventListener('install',event=>{
       await self.skipWaiting();
       return;
     }
-    try{
-      const names=(await caches.keys()).filter(name=>name.startsWith(PREFIX)&&name!==CACHE).reverse();
-      const previous=await Promise.all(names.map(name=>caches.open(name)));
-      await fillOfflineCache(cache, previous);
-    }catch(error){
-      await caches.delete(CACHE);
-      throw error;
-    }
+    // Keep verified files if a request fails. The browser keeps the old worker active,
+    // and the next install attempt only has to finish the incomplete cache.
+    const names=(await caches.keys()).filter(name=>name.startsWith(PREFIX)&&name!==CACHE).reverse();
+    const previous=await Promise.all(names.map(name=>caches.open(name)));
+    await fillOfflineCache(cache, previous);
     await self.skipWaiting();
   })());
 });
